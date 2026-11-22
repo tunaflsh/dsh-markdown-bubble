@@ -4,18 +4,23 @@
 // --------------
 // The chat view draws a durable sent message through the keyed
 // `conversation.chat.node` seats `user` and `steering` (one host component
-// serves both), which project the raw logged text with `projectUserText` and
-// paint it under `white-space: pre-wrap` — markdown shown as typed. This
+// serves both), which project the raw logged text with the host's own
+// user-text rules and paint it under `white-space: pre-wrap` — markdown shown
+// as typed. This
 // plugin shadows those two seats at a lower priority and re-renders the same
 // bubble with the host's own markdown pipeline, `MarkdownText`.
 //
 // The replacement keeps what the host keeps:
 //
-// - Reference chips stay chips. The host projection is called (it is frozen,
-//   not replaceable, but perfectly callable) and its pieces are split into
-//   chips and plain runs; chips render unchanged, plain runs go through
-//   MarkdownText. A chip inside a running paragraph splits that paragraph
-//   into blocks around it — boundary chips are the common case.
+// - Reference chips stay chips, drawn by the host. The host's own
+//   `uiConversation.userText` evaluator supplies the node boundaries, and each
+//   reference node is projected from its raw token through the
+//   `conversation.user.text` Factory; the host's keyed renderer draws the chip
+//   (blue session chip, clickable file chip, skill preview entry). Plain text
+//   nodes go through MarkdownText. A chip inside a running paragraph splits
+//   that paragraph into blocks around it — boundary chips are the common case.
+//   The old projection-splitting path remains only as a fallback for a host
+//   without the evaluator.
 // - The action strip survives. The host's own bar (clock + copy) is rebuilt
 //   from exported primitives, and its container keeps the `_actions` /
 //   `_action` class suffixes and the `data-clock` attribute that sibling
@@ -29,7 +34,7 @@
 // plain projection. Queue previews and the goal panel keep it too.
 //
 // Soft line breaks are preserved: GFM would join "line one\nline two" into one
-// paragraph, but a chat box Enter is a line break. Plain runs are prepared
+// paragraph, but a chat box Enter is a line break. Text nodes are prepared
 // with two-space hard breaks outside fenced code before they reach the
 // renderer.
 //

@@ -117,7 +117,7 @@ const a = 1
   - 求值器不可用、返回的节点不连续或越界、或任一渲染步骤抛错时，仍退回原来的整条投影 / 裸文本兜底，座位不会被摘除。
   - 新增回归：节点覆盖与事实传递、每个引用只投影自己的 token（`interactive: true`）、chip 夹在两段 Markdown 之间、chip 间空白保留、全文本节点不调用引用投影、畸形节点与抛错求值器都走兜底。
 - **0.1.5** —— 按 DSH `0.2.1-rc.2` 的新契约移植，并把 `engines.dsh` 从开口的 `>=0.2.0-rc.1` 收成 `>=0.2.1-rc.2`（旧区间会让它在 0.2.1 上照样安装、只静默降级）。
-  - **引用 chip 回来了**：`primitives.projectUserText` 在 0.2.1 被删除（真机报 `TypeError: primitives.projectUserText is not a function`），投影改成调用宿主的文本工厂槽 `conversation.user.text`（`facts.sessionLabels` / `facts.skillNames` + `interactive`），chip 拆分逻辑不变。真机复验：控制台里那条降级告警不再出现（0 条），25/25 条用户气泡仍由本插件渲染。
+  - **引用 chip 的移植从这里开始坏掉（0.2.2 才修好）**：`primitives.projectUserText` 在 0.2.1 被删除（真机报 `TypeError: primitives.projectUserText is not a function`），投影改成调用宿主的文本工厂槽 `conversation.user.text`（`facts.sessionLabels` / `facts.skillNames` + `interactive`），但 chip 拆分仍按旧假设在返回值里找 `data-ref-chip`。工厂返回的是单个 `<FactoryOutlet>`，这个标记永远不存在；当时的复验只确认了「降级告警不再出现」和「气泡仍由本插件渲染」，没有确认 chip 真的画出来——于是 session / file / skill 引用从 0.1.5 起一直退化成纯文本。
   - **图片附件回来了**：座位 props 里的 `renderMessageImages` 已不存在，改调图片画廊工厂槽 `conversation.images.content`（附件插件自己注册的那个；它的 `MessageImages` 也只是这一步调用）。三条看起来更顺的路都被堵着，README 的「兼容性」一节记了实测报错原文。
   - **性能**：降级投影从「每帧算两次」改成只算一次（`MarkdownBoundary` 的 fallback 改成惰性 thunk，只有真失败时才构造）；`toMarkdown()` 加 64 条 LRU 缓存（流式期间同一条消息会被反复重排，而准备源码是 split/join + 逐行正则）；传给 `MarkdownText` 的 labels 对象按 `t` 记忆化（宿主自己的 `ReasoningContent` 正是这么做的，每次新建对象会让下游 memo 失效）。
 - **0.1.4** —— 按评审意见把降级路径**合成一个函数**：此前「合成失败」「宿主投影抛错」「最后兜底」各自写了一份降级逻辑（一份调宿主投影、一份内联拼裸文本），三处要人工保持同步。现在只有 `degradedBody()` 一处：先试宿主自己的投影（保住引用 chip 等宿主渲染），投影也抛才退到裸文本；三条降级路径全部走它。内容优先这一点写进函数契约：裸文本是最后一步，只有宿主自己拒绝投影时才到。新增回归：断言 `projectUserText` 全仓只有一次调用、裸文本 span 只有一处构造、降级调用方都走同一函数（再造一份降级该测试转红）。
