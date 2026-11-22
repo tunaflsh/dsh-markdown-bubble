@@ -641,6 +641,240 @@ test('apply captures the host user-text evaluator for the seats', () => {
   for (const dispose of disposers.reverse()) dispose()
 })
 
+// --- clickable session references ---------------------------------------------
+
+/**
+ * A fake Chat snapshot carrying the recall context that follows a message.
+ * The host's ReferenceLabelProjector associates `seq + 1` with `seq`.
+ * @param seq - the message node seq.
+ * @param references - session-reference source records.
+ * @returns the snapshot the seat's `useChat` selector reads.
+ */
+function recallSnapshot(seq, references) {
+  return {
+    nodes: {
+      values: () => [
+        { kind: 'user', data: { seq } },
+        { kind: 'context', data: { seq: seq + 1, source: { kind: 'session-reference', references } } },
+      ],
+    },
+  }
+}
+
+/** Apply the plugin with the host navigation captured, as production does. */
+function applyWithWorkspace(exports) {
+  const opened = []
+  const disposers = []
+  const ctx = {
+    uiConversation: { userText: { createEvaluator: () => () => [] } },
+    uiWorkspace: { openSession: (sessionId) => opened.push(sessionId) },
+    slots: { inject: () => {}, register: () => () => {} },
+    effect: (factory) => {
+      const dispose = factory()
+      if (typeof dispose === 'function') disposers.push(dispose)
+    },
+  }
+  exports.apply(ctx)
+  return { opened, disposers }
+}
+
+/** The host-projected session chip marker used by the click tests. */
+function sessionChipProjection(react) {
+  return (name, props) => react.createElement('span', { 'data-ref-chip': 'session' }, props.text)
+}
+
+test('a bare session label becomes a clickable host chip', () => {
+  const { exports, react } = materialize()
+  assert.ok(exports.inject.includes('uiWorkspace'), 'host session navigation is a declared dependency')
+  const { opened, disposers } = applyWithWorkspace(exports)
+
+  const label = 'Fix RTX-off atlas queue bug'
+  const token = `@${label}`
+  const text = `I'll test it now ${token}`
+  const start = text.indexOf(token)
+  const nodes = [
+    { id: 'text', start: 0, end: start, data: { text: text.slice(0, start) } },
+    { id: 'session', start, end: text.length, data: { label } },
+  ]
+  const useChat = (selector) => selector(recallSnapshot(42, [{ sessionId: 'session-ref-1', label }]))
+
+  const body = exports.composeUserMarkdown(
+    text,
+    {},
+    [label],
+    [],
+    sessionChipProjection(react),
+    evaluatorStub(nodes),
+    { useChat, seq: 42 },
+  )
+  const tree = renderTree(body, react)
+
+  const link = querySelector(tree, (node) => node.props['data-dshmb-ref-link'] === 'session')
+  assert.ok(link !== null, 'the session chip is wrapped in a navigation button')
+  assert.equal(link.tag, 'button')
+  assert.equal(link.className, 'dshmb-ref-link')
+  const chip = querySelector(link.kids, (node) => node.props['data-ref-chip'] === 'session')
+  assert.ok(chip !== null, 'the host chip is still the visual')
+
+  link.props.onClick({ preventDefault() {}, stopPropagation() {} })
+  assert.deepEqual(opened, ['session-ref-1'], 'the recall context resolves the exact source session')
+
+  for (const dispose of disposers.reverse()) dispose()
+})
+
+test('a wire-form session chip navigates without a recall context', () => {
+  const { exports, react } = materialize()
+  const { opened, disposers } = applyWithWorkspace(exports)
+
+  const sessionId = 'session-wire-1'
+  const payload = Buffer.from(JSON.stringify(sessionId), 'utf8').toString('base64url')
+  const token = `@[Alice](dsh-session:${payload})`
+  const nodes = [{ id: 'session', start: 0, end: token.length, data: { label: 'Alice' } }]
+
+  const body = exports.composeUserMarkdown(
+    token,
+    {},
+    [],
+    [],
+    sessionChipProjection(react),
+    evaluatorStub(nodes),
+    { seq: 7 },
+  )
+  const tree = renderTree(body, react)
+  const link = querySelector(tree, (node) => node.props['data-dshmb-ref-link'] === 'session')
+  assert.ok(link !== null, 'the wire id alone is enough to link the chip')
+  link.props.onClick({ preventDefault() {}, stopPropagation() {} })
+  assert.deepEqual(opened, [sessionId])
+
+  for (const dispose of disposers.reverse()) dispose()
+})
+
+test('duplicate session labels map to their own source sessions by occurrence', () => {
+  const { exports, react } = materialize()
+  const { opened, disposers } = applyWithWorkspace(exports)
+
+  const label = 'Same title'
+  const token = `@${label}`
+  const text = `${token} and again ${token}`
+  const first = text.indexOf(token)
+  const second = text.indexOf(token, first + token.length)
+  const nodes = [
+    { id: 'session', start: first, end: first + token.length, data: { label } },
+    { id: 'text', start: first + token.length, end: second, data: { text: text.slice(first + token.length, second) } },
+    { id: 'session', start: second, end: text.length, data: { label } },
+  ]
+  const useChat = (selector) =>
+    selector(recallSnapshot(50, [
+      { sessionId: 'session-one', label },
+      { sessionId: 'session-two', label },
+    ]))
+
+  const body = exports.composeUserMarkdown(
+    text,
+    {},
+    [label],
+    [],
+    sessionChipProjection(react),
+    evaluatorStub(nodes),
+    { useChat, seq: 50 },
+  )
+  const links = flatten(renderTree(body, react)).filter((node) => node.props['data-dshmb-ref-link'] === 'session')
+  assert.equal(links.length, 2)
+  links[0].props.onClick({ preventDefault() {}, stopPropagation() {} })
+  links[1].props.onClick({ preventDefault() {}, stopPropagation() {} })
+  assert.deepEqual(opened, ['session-one', 'session-two'])
+
+  for (const dispose of disposers.reverse()) dispose()
+})
+
+test('the seat wires its useChat prop into clickable session chips', () => {
+  const { exports, react } = materialize()
+  const opened = []
+  const disposers = []
+  const label = 'Fix RTX-off atlas queue bug'
+  const token = `@${label}`
+  const text = `I'll test it now ${token}`
+  const start = text.indexOf(token)
+  const nodes = [
+    { id: 'text', start: 0, end: start, data: { text: text.slice(0, start) } },
+    { id: 'session', start, end: text.length, data: { label } },
+  ]
+  const ctx = {
+    uiConversation: {
+      userText: {
+        createEvaluator: () => (input) => input.text === text
+          ? nodes
+          : [{ id: 'text', start: 0, end: input.text.length, data: { text: input.text } }],
+      },
+    },
+    uiWorkspace: { openSession: (sessionId) => opened.push(sessionId) },
+    slots: { inject: () => {}, register: () => () => {} },
+    effect: (factory) => {
+      const dispose = factory()
+      if (typeof dispose === 'function') disposers.push(dispose)
+    },
+  }
+  exports.apply(ctx)
+
+  const props = seatProps({
+    useChat: (selector) => selector(recallSnapshot(42, [{ sessionId: 'session-seat-1', label }])),
+  })
+  props.node.data.seq = 42
+  props.node.data.referenceLabels = [label]
+  props.node.data.content = [{ type: 'text', text }]
+
+  const link = querySelector(
+    renderTree(exports.MarkdownBubbleSeat(props), react),
+    (node) => node.props['data-dshmb-ref-link'] === 'session',
+  )
+  assert.ok(link !== null, 'the seat passes useChat down to the chip link')
+  link.props.onClick({ preventDefault() {}, stopPropagation() {} })
+  assert.deepEqual(opened, ['session-seat-1'])
+
+  for (const dispose of disposers.reverse()) dispose()
+})
+
+test('a hostile Chat snapshot leaves the session chip plain instead of throwing', () => {
+  const { exports, react } = materialize()
+  const label = 'Solo'
+  const token = `@${label}`
+  const nodes = [{ id: 'session', start: 0, end: token.length, data: { label } }]
+  const body = exports.composeUserMarkdown(
+    token,
+    {},
+    [label],
+    [],
+    sessionChipProjection(react),
+    evaluatorStub(nodes),
+    {
+      useChat: (selector) => selector({ nodes: { values: () => { throw new Error('boom') } } }),
+      seq: 1,
+    },
+  )
+  const tree = renderTree(body, react)
+  assert.ok(querySelector(tree, (node) => node.props['data-ref-chip'] === 'session') !== null)
+  assert.equal(querySelector(tree, (node) => node.props['data-dshmb-ref-link'] === 'session'), null)
+})
+
+test('without host navigation the session chip stays the plain host chip', () => {
+  const { exports, react } = materialize()
+  const label = 'Solo'
+  const token = `@${label}`
+  const nodes = [{ id: 'session', start: 0, end: token.length, data: { label } }]
+  const body = exports.composeUserMarkdown(
+    token,
+    {},
+    [label],
+    [],
+    sessionChipProjection(react),
+    evaluatorStub(nodes),
+    { useChat: (selector) => selector(recallSnapshot(1, [{ sessionId: 'session-x', label }])), seq: 1 },
+  )
+  const tree = renderTree(body, react)
+  assert.equal(querySelector(tree, (node) => node.props['data-dshmb-ref-link'] === 'session'), null)
+  assert.ok(querySelector(tree, (node) => node.props['data-ref-chip'] === 'session') !== null)
+})
+
 // --- action-strip anchors (dsh-edit-turn / dsh-delete-turn / dsh-rerun-turn) --
 
 test('the rendered row keeps every anchor the sibling plugins search for', () => {

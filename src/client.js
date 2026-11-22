@@ -20,7 +20,10 @@
 //   nodes go through MarkdownText. A chip inside a running paragraph splits
 //   that paragraph into blocks around it — boundary chips are the common case.
 //   The old projection-splitting path remains only as a fallback for a host
-//   without the evaluator.
+//   without the evaluator. Session chips are also links: the reference context
+//   immediately after the message supplies the exact source id, and a native
+//   button calls the host's uiWorkspace.openSession. The host still draws the
+//   chip; the plugin only supplies the click target.
 // - The action strip survives. The host's own bar (clock + copy) is rebuilt
 //   from exported primitives, and its container keeps the `_actions` /
 //   `_action` class suffixes and the `data-clock` attribute that sibling
@@ -54,7 +57,7 @@ window.__ModuleLoader__.load({
     const NS = 'dsh-markdown-bubble'
 
     /** Keep in sync with package.json and src/index.js. */
-    const PLUGIN_VERSION = '0.2.2'
+    const PLUGIN_VERSION = '0.2.3'
 
     /** Presence marker the live verifier reads. */
     const DEBUG_KEY = '__DSH_MARKDOWN_BUBBLE__'
@@ -76,6 +79,15 @@ window.__ModuleLoader__.load({
      * unit test; composition then uses the projection-splitting fallback.
      */
     let userTextEvaluator = null
+
+    /**
+     * Opens a Session in the host UI, captured once in {@link apply}.
+     *
+     * A reference chip is only clickable when the host's own navigation entry
+     * is available; otherwise the chip keeps the host's non-interactive
+     * appearance instead of pretending to be a link.
+     */
+    let openSessionInUi = null
 
     /** Chat-node seats this renderer replaces; the host serves both with one view. */
     /**
@@ -503,11 +515,12 @@ html[data-dshmb-layout="full"] .dshmb-attachments{justify-content:flex-start!imp
      * @param skillNames - skill names.
      * @param renderFactorySlot - the seat's Factory binding.
      * @param evaluator - optional host user-text evaluator (defaults to the captured one).
+     * @param links - optional `useChat`/seq context for clickable session references.
      * @returns the composed body, or null when markdown cannot be produced.
      */
-    function safeMarkdownBody(text, t, referenceLabels, skillNames, renderFactorySlot, labels, evaluator) {
+    function safeMarkdownBody(text, t, referenceLabels, skillNames, renderFactorySlot, labels, evaluator, links) {
       try {
-        return composeUserMarkdown(text, labels, referenceLabels, skillNames, renderFactorySlot, evaluator)
+        return composeUserMarkdown(text, labels, referenceLabels, skillNames, renderFactorySlot, evaluator, links)
       } catch (error) {
         warnOnce('markdown composition failed; showing the degraded projection', error)
         return null
@@ -591,10 +604,9 @@ html[data-dshmb-layout="full"] .dshmb-attachments{justify-content:flex-start!imp
      * @param referenceLabels - session recall labels for the message.
      * @param skillNames - skill names for the message.
      * @param renderFactorySlot - the seat's Factory binding.
-     * @param key - react key.
-     * @returns the host-projected reference, or its raw text if projection fails.
+     * @returns the host-projected element, or null when projection is unavailable.
      */
-    function referencePiece(raw, referenceLabels, skillNames, renderFactorySlot, key) {
+    function projectReference(raw, referenceLabels, skillNames, renderFactorySlot) {
       try {
         if (typeof renderFactorySlot === 'function') {
           const projected = renderFactorySlot('conversation.user.text', {
@@ -604,12 +616,191 @@ html[data-dshmb-layout="full"] .dshmb-attachments{justify-content:flex-start!imp
             ellipsis: false,
           })
           // A missing factory renders nothing; never drop the reference itself.
-          if (projected !== null && projected !== undefined) return h(Fragment, { key }, projected)
+          if (projected !== null && projected !== undefined) return projected
         }
       } catch (error) {
         warnOnce('the host reference projection failed; showing the raw reference', error)
       }
-      return h('span', { className: 'dshmb-plain', key }, raw)
+      return null
+    }
+
+    /**
+     * One non-session reference chip: the host projection, with the raw token as
+     * the last resort.
+     * @param raw - the reference's original spelling.
+     * @param referenceLabels - session recall labels for the message.
+     * @param skillNames - skill names for the message.
+     * @param renderFactorySlot - the seat's Factory binding.
+     * @param key - react key.
+     * @returns the host-projected reference, or its raw text if projection fails.
+     */
+    function referencePiece(raw, referenceLabels, skillNames, renderFactorySlot, key) {
+      const projected = projectReference(raw, referenceLabels, skillNames, renderFactorySlot)
+      return projected === null ? h('span', { className: 'dshmb-plain', key }, raw) : h(Fragment, { key }, projected)
+    }
+
+    /**
+     * Decode the canonical session id out of a wire-form recall token.
+     *
+     * `@[label](dsh-session:<base64url(JSON session id)>)` is the durable
+     * spelling; the readable `@label` form carries no id, which is why the
+     * following recall context is consulted first.
+     * @param raw - the reference token.
+     * @returns the session id, or null when the token is not a canonical URI.
+     */
+    function decodeWireSessionId(raw) {
+      if (typeof raw !== 'string') return null
+      const match = /\(dsh-session:([A-Za-z0-9_-]+)\)/u.exec(raw)
+      if (match === null) return null
+      try {
+        if (typeof globalThis.atob !== 'function') return null
+        const base64 = match[1].replace(/-/gu, '+').replace(/_/gu, '/')
+        const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4)
+        const decoded = JSON.parse(globalThis.atob(padded))
+        return typeof decoded === 'string' && decoded !== '' ? decoded : null
+      } catch {
+        return null
+      }
+    }
+
+    /**
+     * Find the session-reference context the host's ReferenceLabelProjector
+     * associates with a direct user/steering message: a `context` node whose
+     * seq is exactly one past the message.
+     * @param snapshot - Chat observation snapshot from the seat's `useChat`.
+     * @param seq - the message node's seq.
+     * @returns the following recall node, or null.
+     */
+    function findFollowingRecall(snapshot, seq) {
+      if (typeof seq !== 'number' || snapshot === null || typeof snapshot !== 'object') return null
+      const nodes = snapshot.nodes
+      if (nodes === null || typeof nodes !== 'object' || typeof nodes.values !== 'function') return null
+      try {
+        for (const node of nodes.values()) {
+          if (node === null || typeof node !== 'object' || node.kind !== 'context') continue
+          const data = node.data
+          if (data === null || typeof data !== 'object' || data.seq !== seq + 1) continue
+          const source = data.source
+          if (source !== null && typeof source === 'object' && source.kind === 'session-reference') return node
+        }
+      } catch (error) {
+        warnOnce('reading the following session reference failed', error)
+      }
+      return null
+    }
+
+    /**
+     * Resolve a chip label to the exact source session id.
+     *
+     * Labels are not unique, so the Nth occurrence of a label maps to the Nth
+     * matching reference; a session cited twice (one reference) falls back to
+     * the same id instead of losing its link.
+     * @param recall - the following session-reference context node.
+     * @param label - the chip label.
+     * @param occurrence - zero-based occurrence of this label among the message chips.
+     * @returns the session id, or null.
+     */
+    function sessionIdForLabel(recall, label, occurrence) {
+      if (recall === null || typeof recall !== 'object' || typeof label !== 'string' || label === '') return null
+      const data = recall.data
+      if (data === null || typeof data !== 'object') return null
+      const source = data.source
+      if (source === null || typeof source !== 'object' || !Array.isArray(source.references)) return null
+      const matches = []
+      for (const reference of source.references) {
+        if (reference === null || typeof reference !== 'object') continue
+        if (reference.label !== label || typeof reference.sessionId !== 'string' || reference.sessionId === '') continue
+        matches.push(reference.sessionId)
+      }
+      if (matches.length === 0) return null
+      const index = typeof occurrence === 'number' && Number.isInteger(occurrence) && occurrence >= 0 ? occurrence : 0
+      return matches[Math.min(index, matches.length - 1)]
+    }
+
+    /**
+     * The clickable body: wrap the host chip in a native button only when the
+     * host navigation entry and an exact session id are both available.
+     * @param props - host chip, resolved recall node, label, occurrence, and wire id.
+     * @returns the button, or the unchanged host chip when navigation is unavailable.
+     */
+    function SessionReferenceLinkBody(props) {
+      const sessionId = sessionIdForLabel(props.recall, props.label, props.occurrence) ?? props.wireSessionId ?? null
+      const chip = props.chip
+      if (typeof sessionId !== 'string' || sessionId === '' || typeof openSessionInUi !== 'function') return chip
+      return h(
+        'button',
+        {
+          type: 'button',
+          className: 'dshmb-ref-link',
+          'data-dshmb-ref-link': 'session',
+          onClick: (event) => {
+            if (event !== null && typeof event === 'object') {
+              if (typeof event.preventDefault === 'function') event.preventDefault()
+              if (typeof event.stopPropagation === 'function') event.stopPropagation()
+            }
+            try {
+              openSessionInUi(sessionId)
+            } catch (error) {
+              warnOnce('opening a referenced session failed', error)
+            }
+          },
+        },
+        chip,
+      )
+    }
+
+    /**
+     * Read the following recall node through the seat's Chat hook. Kept in its
+     * own component so the hook is unconditional at this component boundary.
+     * @param props - SessionReferenceLink props plus the `useChat` hook.
+     * @returns the clickable or plain chip body.
+     */
+    function SessionReferenceLinkLive(props) {
+      const recall = props.useChat((snapshot) => findFollowingRecall(snapshot, props.seq))
+      return h(SessionReferenceLinkBody, { ...props, recall })
+    }
+
+    /**
+     * A session chip that may be clickable.
+     *
+     * A host without `useChat` gets the plain host chip; the seat itself never
+     * branches on hook availability.
+     * @param props - see {@link SessionReferenceLinkBody}.
+     * @returns the linked or plain chip.
+     */
+    function SessionReferenceLink(props) {
+      return typeof props.useChat === 'function'
+        ? h(SessionReferenceLinkLive, props)
+        : h(SessionReferenceLinkBody, { ...props, recall: null })
+    }
+
+    /**
+     * One session reference chip, optionally wrapped in a navigation button.
+     * The host still draws the chip; this layer only adds the click target.
+     * @param raw - the reference's original spelling.
+     * @param label - the chip label.
+     * @param occurrence - zero-based occurrence of this label among the message chips.
+     * @param referenceLabels - session recall labels for the message.
+     * @param skillNames - skill names for the message.
+     * @param renderFactorySlot - the seat's Factory binding.
+     * @param links - `useChat` and the message seq, for the following recall lookup.
+     * @param key - react key.
+     * @returns the host chip, wrapped in a button when navigation resolves.
+     */
+    function sessionPiece(raw, label, occurrence, referenceLabels, skillNames, renderFactorySlot, links, key) {
+      const projected = projectReference(raw, referenceLabels, skillNames, renderFactorySlot)
+      const chip = projected === null ? h('span', { className: 'dshmb-plain' }, raw) : projected
+      const linkable = links !== null && typeof links === 'object'
+      return h(SessionReferenceLink, {
+        key,
+        chip,
+        raw,
+        label,
+        occurrence,
+        wireSessionId: decodeWireSessionId(raw),
+        useChat: linkable ? links.useChat : undefined,
+        seq: linkable ? links.seq : undefined,
+      })
     }
 
     /**
@@ -624,12 +815,14 @@ html[data-dshmb-layout="full"] .dshmb-attachments{justify-content:flex-start!imp
      * @param referenceLabels - session recall labels the host associates with the message.
      * @param skillNames - skill names the host loaded for the message.
      * @param renderFactorySlot - the seat's Factory binding.
+     * @param links - `useChat` and message seq for clickable session references.
      * @returns the composed body, or null when there is nothing to render.
      */
-    function composeFromUserTextNodes(text, nodes, labels, referenceLabels, skillNames, renderFactorySlot) {
+    function composeFromUserTextNodes(text, nodes, labels, referenceLabels, skillNames, renderFactorySlot, links) {
       const out = []
       let run = ''
       let chips = 0
+      const sessionOccurrences = new Map()
       const flush = () => {
         if (run === '') return
         const raw = run
@@ -657,9 +850,17 @@ html[data-dshmb-layout="full"] .dshmb-attachments{justify-content:flex-start!imp
         } else {
           chips++
           flush()
-          out.push(
-            referencePiece(text.slice(node.start, node.end), referenceLabels, skillNames, renderFactorySlot, 'chip' + out.length),
-          )
+          const raw = text.slice(node.start, node.end)
+          if (node.id === 'session') {
+            const label = node.data !== null && typeof node.data === 'object' && typeof node.data.label === 'string' ? node.data.label : ''
+            const occurrence = sessionOccurrences.get(label) ?? 0
+            sessionOccurrences.set(label, occurrence + 1)
+            out.push(
+              sessionPiece(raw, label, occurrence, referenceLabels, skillNames, renderFactorySlot, links, 'chip' + out.length),
+            )
+          } else {
+            out.push(referencePiece(raw, referenceLabels, skillNames, renderFactorySlot, 'chip' + out.length))
+          }
         }
       }
       flush()
@@ -682,14 +883,15 @@ html[data-dshmb-layout="full"] .dshmb-attachments{justify-content:flex-start!imp
      * @param skillNames - skill names the host loaded for the message.
      * @param renderFactorySlot - the seat's Factory binding.
      * @param evaluator - optional host user-text evaluator (defaults to the one captured by apply).
+     * @param links - optional `useChat`/seq context for clickable session references.
      * @returns the composed body, or null for empty text.
      */
-    function composeUserMarkdown(text, labels, referenceLabels, skillNames, renderFactorySlot, evaluator = userTextEvaluator) {
+    function composeUserMarkdown(text, labels, referenceLabels, skillNames, renderFactorySlot, evaluator = userTextEvaluator, links) {
       if (typeof text !== 'string' || text === '') return null
       const nodes = evaluateUserText(text, referenceLabels, skillNames, evaluator)
       if (nodes !== null) {
         try {
-          const composed = composeFromUserTextNodes(text, nodes, labels, referenceLabels, skillNames, renderFactorySlot)
+          const composed = composeFromUserTextNodes(text, nodes, labels, referenceLabels, skillNames, renderFactorySlot, links)
           if (composed !== null) return composed
         } catch (error) {
           warnOnce('composing from host user-text nodes failed; using the projection fallback', error)
@@ -1060,7 +1262,8 @@ html[data-dshmb-layout="full"] .dshmb-attachments{justify-content:flex-start!imp
       // ONE degraded body per render: it is the composition guard's projection
       // and the boundary's fallback, so building it eagerly (as this used to)
       // ran the projection twice per render and, on 0.2.1-rc.2, threw twice.
-      const body = safeMarkdownBody(text, t, referenceLabels, skillNames, renderFactorySlot, labels, userTextEvaluator)
+      const links = { useChat: safeProps.useChat, seq: typeof data.seq === 'number' ? data.seq : undefined }
+      const body = safeMarkdownBody(text, t, referenceLabels, skillNames, renderFactorySlot, labels, userTextEvaluator, links)
       const degraded = () => degradedBody(text, referenceLabels, skillNames, renderFactorySlot)
 
       // The action strip leads the row in DOM order and is pushed below the
@@ -1190,6 +1393,10 @@ html[data-dshmb-layout="full"] .dshmb-attachments{justify-content:flex-start!imp
       '.dshmb-md > div hr{margin:16px 0}',
       '.dshmb-md > div pre{margin:12px 0}',
       '.dshmb-plain{white-space:pre-wrap;word-break:break-word}',
+      // A clickable session chip: native button semantics without changing the
+      // host chip's inline layout or its own hover/focus visuals.
+      '.dshmb-ref-link{display:inline;margin:0;padding:0;border:0;background:none;color:inherit;font:inherit;line-height:inherit;text-align:inherit;appearance:none;cursor:pointer}',
+      '.dshmb-ref-link:focus-visible{outline:2px solid var(--dsw-alias-state-business-primary,#4d6bfe);outline-offset:2px;border-radius:6px}',
       // Action strip metrics from the host's MessageIconActions.module.css.
       '.dshmb_actions{order:2;height:calc(28px + var(--dsh-content-font-delta,0px));align-items:center;gap:8px;display:flex}',
       '.dshmb-timeStart{font-size:var(--dsh-content-font-size-secondary,13px);line-height:calc(24px + var(--dsh-content-font-delta,0px));color:var(--dsw-alias-label-tertiary);white-space:nowrap;padding-right:12px}',
@@ -1256,6 +1463,17 @@ html[data-dshmb-layout="full"] .dshmb-attachments{justify-content:flex-start!imp
       } catch (error) {
         warnOnce('the host user-text evaluator could not be created', error)
       }
+      // Session chips navigate through the host's own workspace navigation; a
+      // composition without it keeps the host's non-clickable chip instead of
+      // rendering a dead button.
+      try {
+        const workspace = ctx.uiWorkspace ?? (typeof ctx.get === 'function' ? ctx.get('uiWorkspace') : null)
+        if (workspace !== null && workspace !== undefined && typeof workspace.openSession === 'function') {
+          openSessionInUi = (sessionId) => workspace.openSession(sessionId)
+        }
+      } catch (error) {
+        warnOnce('the host workspace navigation is unavailable; session references stay non-clickable', error)
+      }
       // 外观由宿主记住（跨窗口、跨重启一致）；读到之前先按默认气泡渲染，
       // 读到了再切换，避免闪一下错的样子。
       void readLayout().then((layout) => {
@@ -1317,6 +1535,7 @@ html[data-dshmb-layout="full"] .dshmb-attachments{justify-content:flex-start!imp
       ctx.effect(
         () => () => {
           userTextEvaluator = null
+          openSessionInUi = null
           delete globalThis[DEBUG_KEY]
           removeStyles()
         },
@@ -1397,10 +1616,11 @@ html[data-dshmb-layout="full"] .dshmb-attachments{justify-content:flex-start!imp
 
     exports.apply = apply
     exports.ConfigCard = ConfigCard
-    // `uiConversation` owns the host's user-text rules; injecting it both
-    // guarantees the library is up before apply and parks this plugin (instead
-    // of crashing) if a future composition drops the conversation domain.
-    exports.inject = ['slots', 'locale', 'uiConversation']
+    // `uiConversation` owns the host's user-text rules and `uiWorkspace` owns
+    // session navigation; injecting them both guarantees the libraries are up
+    // before apply and parks this plugin (instead of crashing) if a future
+    // composition drops either domain.
+    exports.inject = ['slots', 'locale', 'uiConversation', 'uiWorkspace']
     exports.PLUGIN_VERSION = PLUGIN_VERSION
     exports.SEATS = SEATS
     exports.SEAT_PRIORITY = SEAT_PRIORITY

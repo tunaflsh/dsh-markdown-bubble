@@ -2,6 +2,13 @@
 
 ## 中文
 
+**0.2.3** —— 会话引用 chip 可点击。
+
+- session chip 外面包一层原生 `<button>`；点击或 Enter / Space 调用宿主的 `uiWorkspace.openSession`，直接切到被引用的会话。
+- 会话 id 从消息后面的 `session-reference` 上下文精确解析：用座位自带的 `useChat` 找 `seq + 1` 的 `context` 节点，按 label 映射到 `sessionId`；同名会话按出现顺序匹配。没有 recall 上下文时，wire 形式 `@[label](dsh-session:…)` 自己解码出 id。
+- 宿主没有 `uiWorkspace`、或解析不到 id 时保持宿主的普通蓝色 chip，不渲染死按钮；按钮只负责交互，chip 的外观与排版仍由宿主 `ReferenceChip` 决定。
+- 新增回归：裸标签（含空格）点击、wire 形式无上下文点击、同名会话按 occurrence 分配、无导航时不加按钮；`uiWorkspace` 加入客户端 inject。
+
 **0.2.2** —— 引用 chip 修复：从「猜投影里的 chip」改成「用宿主规则分段、宿主组件渲染」。
 
 - 0.1.5 把投影改成 `renderFactorySlot('conversation.user.text', …)` 后，工厂返回的是单个 `<FactoryOutlet>`，而插件仍按 chip / 纯文本片段拆分；`data-ref-chip` 永远不存在，消息里的 session / file / skill 引用全部退化成纯文本，session chip 不再蓝、也不再可交互。
