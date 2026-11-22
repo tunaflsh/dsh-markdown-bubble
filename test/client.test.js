@@ -1044,9 +1044,12 @@ test('apply injects one stylesheet, is idempotent, and dispose removes it', () =
     assert.ok(css.includes('.dshmb_actions{order:2'))
     assert.ok(css.includes('.dshmb-plain{white-space:pre-wrap'))
 
-    // A second apply (HMR or a re-mount) reuses the sheet instead of adding one.
+    // A second apply (HMR or a re-mount) reuses the sheet instead of adding
+    // one, and refreshes its contents so a rule added by the new bundle is live.
+    doc.head.children[0].textContent = 'stale'
     exports.apply(fakeContext())
     assert.equal(doc.head.children.length, 1)
+    assert.ok(doc.head.children[0].textContent.includes('.dshmb-ref-link'))
 
     for (const dispose of first.effects) dispose()
     assert.equal(doc.head.children.length, 0, 'dispose removes the stylesheet')

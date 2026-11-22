@@ -1423,7 +1423,14 @@ html[data-dshmb-layout="full"] .dshmb-attachments{justify-content:flex-start!imp
      */
     function injectStyles() {
       if (typeof document === 'undefined') return
-      if (document.querySelector('style[data-plugin-css=' + JSON.stringify(CSS_TAG) + ']') !== null) return
+      const existing = document.querySelector('style[data-plugin-css=' + JSON.stringify(CSS_TAG) + ']')
+      if (existing !== null) {
+        // HMR can re-apply this bundle while the old sheet is still mounted;
+        // refresh it in place so a newly added rule (or a token change) is live
+        // without a full page reload.
+        existing.textContent = CSS + LAYOUT_CSS
+        return
+      }
       const tag = document.createElement('style')
       tag.dataset.plugin = NS
       tag.dataset.pluginCss = CSS_TAG
