@@ -34,6 +34,7 @@ DSH 的用户消息气泡按原样显示你输入的文字（`white-space: pre-w
 - **官方座位替换** —— 经 `ctx.slots` 在 `conversation.chat.node` 的 `user` / `steering` 两个 keyed 座位上以 `priority: -1` 遮蔽宿主渲染器；停用/卸载即恢复宿主自己的气泡，不改源码、不动日志
 - **宿主同款渲染** —— 不自己造 Markdown 管线，直接调用 `@deepseek-ai/dsh-client-ui-primitives` 的 `MarkdownText`：与助手回复同一套解析、高亮、表格、公式与代码卡
 - **引用 chip 保留（宿主渲染，不是复制）** —— 用宿主自己的 `uiConversation.userText` 求值器取得消息的节点边界（session / file / folder / skill / command / quote / secret），再把每个引用 token 交回文本工厂槽 `conversation.user.text` 渲染：session chip 的蓝色、file chip 的点击打开与右键菜单、skill 的预览入口全部由宿主自己的 keyed renderer 决定；纯文本段逐个进 Markdown。插件不再靠投影结果里的 `data-ref-chip` 猜 chip —— 0.2.x 的工厂返回的是 `<FactoryOutlet>`，猜不到，这正是 0.1.5 之后 chip 退化成纯文本的原因。
+- **会话引用可点击** —— session chip 外面包一层原生按钮：点击（或键盘 Enter / Space）调用宿主的 `uiWorkspace.openSession` 打开被引用的会话。会话 id 优先从消息后面的 `session-reference` 上下文精确解析（`useChat` 找 `seq + 1` 的 context 节点；同名会话按出现顺序匹配），没有 recall 上下文时退回 wire 形式里的 `dsh-session:` id；宿主没有导航入口或解析不到 id 时保持宿主的普通 chip，绝不渲染死按钮。按钮只负责交互，chip 的蓝色与排版仍由宿主组件决定。
 - **操作条与三方插件兼容** —— 时间 + 复制按钮用官方 primitives 重建，操作条保留 `_actions` / `_action` 类名后缀与 `data-clock` 锚点；dsh-edit-turn、dsh-delete-turn、dsh-rerun-turn 的按钮注入照常工作
 - **附件与补充块** —— 图片走官方的图片画廊工厂槽 `conversation.images.content`，文件卡、引用摘要、`JsonBlock` 补充块与宿主同款
 - **软换行保留** —— 仅对围栏代码之外的续行补 GFM 两空格硬换行；代码块一个字节不动，缩进代码与表格行不误伤
@@ -76,13 +77,15 @@ const a = 1
 1. **座位遮蔽**：浏览器半区 `ctx.slots.inject('conversation.chat.node', …)` 注册 `user` 与 `steering` 两个 keyed 条目，`priority: -1` 低于宿主默认的 `0`（同 key 同优先级会抛错，最低者渲染）。
 2. **内容拆分**：从节点数据取 `content`，按宿主 `UserStyleBubble` 的同一规则拆成文本 / 图片附件 / 文件卡 / 剩余块。
 3. **宿主规则分段**：调用 `uiConversation.userText.createEvaluator()`（宿主聊天、引用、技能、引用块、密钥插件注册进同一注册表的规则）得到与宿主气泡完全一致的节点边界；纯文本节点进 `MarkdownText`，引用节点按原始 token 交回 `conversation.user.text` 工厂，由宿主自己的 keyed renderer 画成 chip——外观与交互都不经过本插件。
-4. **源码预处理**：CRLF 归一、会话回顾 wire 链接（`@[label](dsh-session:…)`）还原为显示名、围栏代码之外的续行补两空格硬换行。
-5. **外壳复用**：行 / 堆栈 / 气泡 / 文件卡的度量值逐条对齐宿主样式表（`MessageItem.module.css`、`MessageIconActions.module.css`），颜色全部走主题 token；操作条在 DOM 序中前置、用 flex `order` 还原视觉顺序——这样三方插件 `querySelector('[class*="_actions"]')` 的首个命中永远是消息操作条，而不是气泡内代码卡的工具条。
+4. **会话 chip 链接层**：session 节点额外包一层原生按钮；消息后面的 `session-reference` 上下文（`useChat` 里 `seq + 1` 的 context 节点）给出 label → sessionId 的精确映射，点击调用 `uiWorkspace.openSession`。chip 仍是宿主组件；没有导航入口或解析不到 id 时不加按钮。
+5. **源码预处理**：CRLF 归一、会话回顾 wire 链接（`@[label](dsh-session:…)`）还原为显示名、围栏代码之外的续行补两空格硬换行。
+6. **外壳复用**：行 / 堆栈 / 气泡 / 文件卡的度量值逐条对齐宿主样式表（`MessageItem.module.css`、`MessageIconActions.module.css`），颜色全部走主题 token；操作条在 DOM 序中前置、用 flex `order` 还原视觉顺序——这样三方插件 `querySelector('[class*="_actions"]')` 的首个命中永远是消息操作条，而不是气泡内代码卡的工具条。
 
 ### 已知限制
 
 - **待确认气泡不覆盖**：本地回声与待发送 steering 由宿主 `PendingSubmissionBubble` / `PendingSteeringBubble` 直绘，不走 chat-node 座位，仍是纯文本；消息落盘后即切换为 Markdown。
 - **队列预览不覆盖**：排队消息的一行预览与 goal 命令行保持纯文本。
+- **会话 chip 的点击有前提**：只有消息后面跟着 `session-reference` 上下文（或文本本身带 canonical wire id）时才能解析出被引用会话；窗口切片里缺了上下文、或标签不在上下文记录里时，chip 保持不可点击——宁可少一个链接，也不猜一个可能错的会话。
 - **行内 chip 的折衷**：chip 打断连排段落时，该段会拆成 chip 两边的块（与社区同类实现相同的取舍）；chip 在段首/段尾的常见情形无缝。
 - **皮肤边界**：若某个皮肤直接针对宿主 CSS-module 类名定制用户气泡样式，不会命中本插件的气泡；主题 token 与 `.dshmb-*` / `.dshmb_*` 自定义样式正常生效。
 - **多行语义**：单换行按硬换行渲染；连续空格、Tab 缩进等 Markdown 忽略的空白会被折叠（代码块内除外）。
@@ -144,6 +147,7 @@ DSH draws your own messages verbatim (`white-space: pre-wrap`): paste a README, 
 - **Official seat replacement** — registers `user` and `steering` keyed entries in `conversation.chat.node` at `priority: -1` through `ctx.slots`; disabling or uninstalling restores the host's own bubble. No source edits, no log writes.
 - **The host's own renderer** — calls `MarkdownText` from `@deepseek-ai/dsh-client-ui-primitives`, so user messages share the assistant pipeline: the same parsing, highlighting, tables, math and code cards.
 - **Reference chips stay chips, rendered by the host** — the host's own `uiConversation.userText` evaluator supplies the node boundaries (session / file / folder / skill / command / quote / secret), and every reference token is handed back to the `conversation.user.text` factory. The host's keyed renderers draw the chip: the blue session chip, the click-to-open file chip with its context menu, the skill preview entry. Plain-text nodes go through `MarkdownText`. The plugin no longer guesses chips from a `data-ref-chip` prop on the projection — the 0.2.x factory returns one `<FactoryOutlet>`, which is exactly why every reference degraded to plain text after 0.1.5.
+- **Session references are clickable** — a native button wraps the session chip; a click (or Enter / Space) calls the host's `uiWorkspace.openSession` to open the referenced session. The session id is resolved exactly from the `session-reference` context that follows the message (`useChat` looks for the context at `seq + 1`; duplicate labels map by occurrence), falling back to the id encoded in a wire-form `dsh-session:` reference. Without host navigation or a resolvable id the host's plain chip stays as-is — never a dead button. The button only adds interaction; the chip's blue appearance and layout remain the host component's.
 - **Action strip and sibling-plugin compatibility** — clock and copy are rebuilt from exported primitives; the strip keeps the `_actions` / `_action` class suffixes and the `data-clock` anchor that dsh-edit-turn, dsh-delete-turn and dsh-rerun-turn search for.
 - **Attachments and extra blocks** — images go through the official `conversation.message.images` seat (`renderMessageImages`); file cards, the reference summary and `JsonBlock` extras match the host.
 - **Soft breaks preserved** — continuation lines outside fenced code get GFM's two-space hard break; code keeps every byte, indented code and table rows are left alone.
@@ -186,13 +190,15 @@ Queued-message previews, the composer itself and the goal panel stay plain text 
 1. **Seat shadowing** — the browser half registers `user` and `steering` keyed entries under `conversation.chat.node` at `priority: -1`, lower than the host's default `0` (same key at the same priority throws; the lowest renders).
 2. **Content split** — the node's `content` is split exactly as the host's `UserStyleBubble` does: text, image attachments, file cards, remaining blocks.
 3. **Host-rule segmentation** — `uiConversation.userText.createEvaluator()` returns the same nodes the host bubble renders (its chat, reference, skill, quote and secret plugins all register into that one registry). Plain-text nodes render through `MarkdownText`; each reference node is projected from its original token back through the `conversation.user.text` factory, so the host's own keyed renderer draws the chip and owns both its appearance and its interaction.
-4. **Source preparation** — CRLF normalization, session-recall wire links (`@[label](dsh-session:…)`) reduced to their display label, and two-space hard breaks on continuation lines outside fenced code.
-5. **Shell parity** — row/stack/bubble/file-card metrics are copied from the host sheets (`MessageItem.module.css`, `MessageIconActions.module.css`) while colors stay theme tokens; the action strip leads the row's DOM order with flex `order` restoring the visual order, so a sibling plugin's `querySelector('[class*="_actions"]')` always lands on the message bar — never on a code card's toolbar inside the bubble.
+4. **Session-chip linking** — a session node gets a native button wrapper; the `session-reference` context following the message (the `context` node at `seq + 1` in `useChat`) supplies the exact label → sessionId mapping, and a click calls `uiWorkspace.openSession`. The chip remains the host component; no button is added when navigation or an id is unavailable.
+5. **Source preparation** — CRLF normalization, session-recall wire links (`@[label](dsh-session:…)`) reduced to their display label, and two-space hard breaks on continuation lines outside fenced code.
+6. **Shell parity** — row/stack/bubble/file-card metrics are copied from the host sheets (`MessageItem.module.css`, `MessageIconActions.module.css`) while colors stay theme tokens; the action strip leads the row's DOM order with flex `order` restoring the visual order, so a sibling plugin's `querySelector('[class*="_actions"]')` always lands on the message bar — never on a code card's toolbar inside the bubble.
 
 ### Known limitations
 
 - **Pending bubbles are not covered**: the local submission echo and the pending steering bubble are drawn directly by the host (not through the chat-node seats) and stay plain text until the message lands.
 - **Queue previews are not covered**: the one-line queue preview and goal command rows stay plain text.
+- **Clicking a session chip has a precondition**: the referenced session id is resolved from the `session-reference` context that follows the message (or from a canonical wire id in the text). If a loaded window slice omits that context, or the label is not in its records, the chip stays non-clickable — better no link than a guessed, wrong session.
 - **Inline-chip trade-off**: a chip interrupting a running paragraph splits that paragraph into blocks around the chip (the same trade-off community implementations take); boundary chips are seamless.
 - **Skin boundary**: a skin that styles the host's CSS-module bubble classes directly will not hit this plugin's bubble; theme tokens and `.dshmb-*` / `.dshmb_*` custom styles work.
 - **Multi-line semantics**: single newlines render as hard breaks; whitespace Markdown ignores (runs of spaces, tab indentation) is collapsed outside code blocks.
